@@ -118,6 +118,25 @@ test('форма меняется только с одного края', () => 
   assert.ok(left.rows.every((r) => r.start + r.width === 14));
 });
 
+test('повёрнутое полотно: ряд идёт снизу вверх, ряд 1 слева', () => {
+  const p = L.newPart({ name: 'A', bottomW: 5, h: 3, code: dc, turned: true });
+  assert.deepEqual(L.viewSize(p), [3, 5]);
+  assert.deepEqual(L.fromView(p, 0, 4), [0, 0]);
+  assert.deepEqual(L.fromView(p, 2, 0), [4, 2]);
+  p.cells[0] = 0;
+  const m = L.copyPart(p, 'B', true);
+  assert.equal(m.cells[2 * 5], 0);
+  assert.equal(m.cells[0], dc);
+  assert.equal(m.turned, true);
+  assert.equal(L.resizePart(p, 5, 4, dc).turned, true);
+  const pr = L.newProject('K');
+  pr.parts.push(p);
+  const file = L.serialize([pr]);
+  assert.equal(L.deserialize(file)[0].parts[0].turned, true);
+  delete file.projects[0].parts[0].turned;
+  assert.equal(L.deserialize(file)[0].parts[0].turned, false);
+});
+
 test('линия без пропусков', () => {
   assert.deepEqual(L.line(0, 0, 3, 0), [[0, 0], [1, 0], [2, 0], [3, 0]]);
   assert.deepEqual(L.line(2, 2, 2, 2), [[2, 2]]);

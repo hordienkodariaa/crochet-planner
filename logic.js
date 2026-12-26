@@ -1,4 +1,5 @@
 // Чистая логика без DOM. Ряд 0 — самый нижний (первый вязаный).
+// part.turned — вяжут поперёк: на экране ряд идёт снизу вверх, ряд 1 слева.
 // Код клетки: 0 — петли нет, иначе 1 + тип + 2 * индекс цвета.
 export const DC = 0; // столбик с накидом
 export const SC = 1; // столбик без накида
@@ -10,6 +11,9 @@ export const uid = () => Date.now().toString(36) + Math.random().toString(36).sl
 export const cellCode = (stitch, color) => 1 + stitch + 2 * color;
 export const stitchOf = (code) => (code - 1) & 1;
 export const colorOf = (code) => (code - 1) >> 1;
+// Экранные координаты клетки (x вправо, y вниз) <-> петля c и ряд r.
+export const viewSize = (p) => (p.turned ? [p.h, p.w] : [p.w, p.h]);
+export const fromView = (p, x, y) => (p.turned ? [p.w - 1 - y, x] : [x, p.h - 1 - y]);
 export const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 
 // gauge[тип] = { st: петель в 10 см, rows: рядов в 10 см }
@@ -92,11 +96,11 @@ export function shape(bottomW, stages) {
   return { w: Math.max(...list.map((r) => r.start + r.width)), rows: list };
 }
 
-export function newPart({ name, bottomW, topW = bottomW, h, code, segments = [{ n: bottomW, code }], stages = [{ h, w: topW }] }) {
+export function newPart({ name, bottomW, topW = bottomW, h, code, segments = [{ n: bottomW, code }], stages = [{ h, w: topW }], turned = false }) {
   const { w, rows: list } = shape(bottomW, stages);
   const cells = new Uint16Array(w * list.length);
   list.forEach((row, r) => cells.set(fitSegments(segments, row.width), r * w + row.start));
-  return { id: uid(), name, w, h: list.length, cells, done: new Uint8Array(cells.length) };
+  return { id: uid(), name, turned, w, h: list.length, cells, done: new Uint8Array(cells.length) };
 }
 
 // Ряды добавляются/убираются сверху и повторяют состав верхнего ряда, петли — справа.
@@ -119,7 +123,10 @@ export function resizePart(part, w, h, code) {
 
 export function copyPart(part, name, mirror) {
   const cells = new Uint16Array(part.cells);
-  if (mirror) {
+  if (mirror && part.turned) {
+    // Ряды стоят вертикально: зеркало слева направо меняет порядок рядов.
+    for (let r = 0; r < part.h; r++) cells.set(part.cells.subarray(r * part.w, (r + 1) * part.w), (part.h - 1 - r) * part.w);
+  } else if (mirror) {
     for (let r = 0; r < part.h; r++) cells.subarray(r * part.w, (r + 1) * part.w).reverse();
   }
   return { ...part, id: uid(), name, cells, done: new Uint8Array(part.w * part.h) };
@@ -256,6 +263,7 @@ export function deserialize(data) {
         return {
           id: text(q.id, uid()),
           name: text(q.name, 'Частина'),
+          turned: !!q.turned,
           w,
           h,
           cells: unpack(q.cells, w * h, Uint16Array, colors.length * 2),

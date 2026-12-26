@@ -36,6 +36,7 @@ const ICON = {
   hand: 'M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3',
   undo: 'M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3',
   redo: 'M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h3',
+  turn: 'M20 12a8 8 0 1 1-2.5-5.8M20 3v4.5h-4.5',
   back: 'M15 5l-7 7 7 7',
   plus: 'M12 5v14M5 12h14',
   minus: 'M5 12h14',
@@ -187,12 +188,18 @@ function linked(label, unit, count, per10, onInput) {
   n.addEventListener('input', () => { last = 'n'; sync(); onInput?.(); });
   cm.addEventListener('input', () => { last = 'cm'; sync(); onInput?.(); });
   sync();
+  const title = h('span', { hidden: !label }, label);
   return {
     sync,
+    label(t) {
+      title.textContent = t;
+      n.setAttribute('aria-label', `${t}, ${unit}`);
+      cm.setAttribute('aria-label', `${t}, см`);
+    },
     get value() { return +n.value; },
     set(count) { n.value = count; last = 'n'; sync(); },
     focus() { n.focus(); n.select(); },
-    el: h('div', { class: 'linked' }, label && h('span', {}, label),
+    el: h('div', { class: 'linked' }, title,
       h('label', {}, n, h('small', {}, unit)), h('i', {}, '='), h('label', {}, cm, h('small', {}, 'см'))),
   };
 }
@@ -247,7 +254,7 @@ function segmentEditor(initial, onChange) {
 }
 
 // Участки формы: длина и ширина в конце. Пока ширину не трогали, она равна предыдущей.
-function stageEditor(seg) {
+function stageEditor(seg, isTurned) {
   const items = [];
   const list = h('div', { class: 'segments' });
   const total = h('p', { class: 'total', 'aria-live': 'polite' });
@@ -258,8 +265,13 @@ function stageEditor(seg) {
       if (it.touched) it.width.sync(); else it.width.set(prev);
       it.rows.sync();
       const w = it.width.value;
-      it.title.textContent = `${i + 1}. ${!w || w === prev ? 'Рівно' : w > prev ? 'Розширення' : 'Звуження'}`;
+      it.title.textContent = `${i + 1}. ${!w || w === prev ? 'Рівно' : w > prev ? 'Збільшення' : 'Зменшення'}`;
       it.side.hidden = !w || w === prev;
+      const t = isTurned();
+      it.rows.label(t ? 'Ширина ділянки' : 'Довжина');
+      it.width.label(t ? 'Висота в кінці' : 'Ширина в кінці');
+      it.side.options[1].textContent = t ? 'Лише знизу' : 'Лише зліва';
+      it.side.options[2].textContent = t ? 'Лише зверху' : 'Лише справа';
       it.remove.hidden = items.length === 1;
       prev = w;
     });
@@ -291,18 +303,30 @@ function partDialog(existing) {
   const p = project();
   const name = h('input', { maxlength: 80, placeholder: 'Наприклад, спинка', autofocus: true });
   const total = h('p', { class: 'total', 'aria-live': 'polite' });
+  // Следующие части обычно вяжут в ту же сторону, что и предыдущую.
+  let turned = !!p.parts.at(-1)?.turned;
+  const segTitle = h('legend', {}), formTitle = h('legend', {});
+  const direction = (v, label) => h('label', { class: 'choice' },
+    h('input', { type: 'radio', name: 'turned', checked: turned === v, onchange: () => { turned = v; refresh(); } }), label);
   const seg = segmentEditor([{ n: 60, code: L.cellCode(L.DC, Math.min(ui.color, p.colors.length - 1)) }], () => {
-    total.textContent = `Разом унизу: ${sts(seg.total)}, ${num(seg.cm)} см`;
-    form.sync();
+    refresh();
   });
-  const form = stageEditor(seg);
+  const form = stageEditor(seg, () => turned);
+  function refresh() {
+    segTitle.textContent = `З чого складається ряд, ${turned ? 'знизу вгору' : 'зліва направо'}`;
+    formTitle.textContent = `Форма, ${turned ? 'зліва направо' : 'знизу вгору'}`;
+    total.textContent = `Перший ряд: ${sts(seg.total)}, ${num(seg.cm)} см`;
+    form.sync();
+  }
   seg.init();
   dialog('Нова частина', h('div', {},
     field('Назва', name),
-    h('fieldset', {}, h('legend', {}, 'З чого складається ряд, зліва направо'), seg.el),
+    h('fieldset', {}, h('legend', {}, 'Як іде ряд'),
+      h('div', { class: 'choices' }, direction(false, 'По ширині'), direction(true, 'По висоті'))),
+    h('fieldset', {}, segTitle, seg.el),
     total,
-    h('fieldset', {}, h('legend', {}, 'Форма, знизу вгору'), form.el),
-    h('p', { class: 'note' }, 'Коли частина розширюється або звужується, змінюється найбільша група стовпчиків, решта лишається як є. Окремі ряди можна змінити потім кнопкою «Склад ряду», а пройму й горловину вирізати клітинками «Немає петлі».')), {
+    h('fieldset', {}, formTitle, form.el),
+    h('p', { class: 'note' }, 'Коли петель у ряду стає більше або менше, змінюється найбільша група стовпчиків, решта лишається як є. Окремі ряди можна змінити потім кнопкою «Склад ряду», а пройму й горловину вирізати клітинками «Немає петлі».')), {
     submit: 'Створити частину',
     onSubmit: () => {
       const n = name.value.trim(), w = seg.total, stages = form.value;
@@ -314,7 +338,7 @@ function partDialog(existing) {
       }
       const msg = sizeError(L.shape(w, stages).w, stages.reduce((a, s) => a + s.h, 0));
       if (msg) return `Уся частина завелика. ${msg}`;
-      const created = L.newPart({ name: n, bottomW: w, segments: seg.value, stages });
+      const created = L.newPart({ name: n, bottomW: w, segments: seg.value, stages, turned });
       p.parts.push(created);
       state.partId = created.id;
       state.mode = 'plan';
@@ -325,8 +349,8 @@ function partDialog(existing) {
 }
 function sizeError(w, len) {
   const ok = (v, max) => Number.isInteger(v) && v >= 1 && v <= max;
-  if (!ok(w, L.MAX_W)) return `Ширина: ціле число від 1 до ${L.MAX_W} петель.`;
-  if (!ok(len, L.MAX_H)) return `Довжина: ціле число від 1 до ${L.MAX_H} рядів.`;
+  if (!ok(w, L.MAX_W)) return `Петель у ряду: ціле число від 1 до ${L.MAX_W}.`;
+  if (!ok(len, L.MAX_H)) return `Рядів: ціле число від 1 до ${L.MAX_H}.`;
   return '';
 }
 
@@ -335,18 +359,18 @@ function resizeDialog(q) {
   let stitch = mainStitch(q);
   const g = () => p.gauge[stitch === L.SC ? 'sc' : 'dc'];
   const name = h('input', { value: q.name, maxlength: 80 });
-  const width = linked('Ширина сітки', 'петель', q.w, () => g().st);
-  const height = linked('Довжина', 'рядів', q.h, () => g().rows);
+  const width = linked('Петлі в ряду', 'петель', q.w, () => g().st);
+  const height = linked('Ряди', 'рядів', q.h, () => g().rows);
   const radio = (v, label) => h('label', { class: 'choice' },
     h('input', { type: 'radio', name: 'stitch', checked: stitch === v, onchange: () => { stitch = v; width.sync(); height.sync(); } }),
     icon(v === L.SC ? 'sc' : 'dc'), label);
   const color = h('select', {}, p.colors.map((c, i) => h('option', { value: i }, c.name)));
   dialog('Назва й розмір', h('div', {},
     field('Назва', name), width.el, height.el,
-    h('fieldset', {}, h('legend', {}, 'Петлі, що додаються справа'),
+    h('fieldset', {}, h('legend', {}, `Петлі, що додаються ${q.turned ? 'зверху' : 'справа'}`),
       h('div', { class: 'choices' }, radio(L.DC, 'З накидом'), radio(L.SC, 'Без накиду'))),
     field('Їхній колір', color),
-    h('p', { class: 'note' }, 'Нові ряди додаються зверху й повторюють склад верхнього ряду. Малюнок і прогрес решти клітинок збережуться.')), {
+    h('p', { class: 'note' }, `Нові ряди додаються ${q.turned ? 'справа' : 'зверху'} й повторюють склад останнього ряду. Малюнок і прогрес решти клітинок збережуться.`)), {
     onSubmit: () => {
       const n = name.value.trim(), w = width.value, len = height.value;
       if (!n) return 'Напиши назву частини.';
@@ -383,7 +407,7 @@ function rowsDialog() {
   loadRow();
   dialog('Склад ряду', h('div', {},
     h('div', { class: 'pair' }, field('Від ряду', from), field('До ряду', to)),
-    h('fieldset', {}, h('legend', {}, 'Стовпчики зліва направо'), seg.el),
+    h('fieldset', {}, h('legend', {}, `Стовпчики ${q.turned ? 'знизу вгору' : 'зліва направо'}`), seg.el),
     total,
     h('p', { class: 'note' }, 'Якщо інші ряди ширші або вужчі, у них зміниться найбільша ділянка. Вирізи й прогрес збережуться.')), {
     submit: 'Застосувати',
@@ -468,11 +492,13 @@ function importFile() {
 
 // --- Главный экран ---
 function thumb(q, colors) {
-  const k = Math.max(1, Math.ceil(Math.max(q.w, q.h) / 120));
-  const c = h('canvas', { width: Math.ceil(q.w / k), height: Math.ceil(q.h / k), 'aria-hidden': 'true' });
+  const [cols, lines] = L.viewSize(q);
+  const k = Math.max(1, Math.ceil(Math.max(cols, lines) / 120));
+  const c = h('canvas', { width: Math.ceil(cols / k), height: Math.ceil(lines / k), 'aria-hidden': 'true' });
   const ctx = c.getContext('2d');
   for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
-    const i = (q.h - 1 - y * k) * q.w + x * k, code = q.cells[i];
+    const [st, r] = L.fromView(q, x * k, y * k);
+    const i = r * q.w + st, code = q.cells[i];
     if (!code) continue;
     ctx.globalAlpha = q.done[i] ? 1 : 0.28;
     ctx.fillStyle = colors[L.colorOf(code)].hex;
@@ -522,6 +548,11 @@ function renderHome() {
         h('button', { class: 'btn primary', onclick: () => partDialog() }, icon('plus'), 'Нова частина'))));
 }
 
+// Размер так, как деталь видна на схеме: ширина × высота.
+const sizeText = (q, s) => (q.turned
+  ? [`${rows(s.rows)} × ${sts(s.maxStitches)}`, `${num(s.lengthCm)} × ${num(s.widthCm)} см`]
+  : [`${sts(s.maxStitches)} × ${rows(s.rows)}`, `${num(s.widthCm)} × ${num(s.lengthCm)} см`]);
+
 function partCard(q, s, p) {
   const pct = L.percent(s.done, s.total);
   return h('article', { class: 'part' },
@@ -529,8 +560,7 @@ function partCard(q, s, p) {
       thumb(q, p.colors),
       h('span', { class: 'part-text' },
         h('b', {}, q.name),
-        h('span', {}, `${sts(s.maxStitches)} × ${rows(s.rows)}`),
-        h('span', {}, `${num(s.widthCm)} × ${num(s.lengthCm)} см`),
+        sizeText(q, s).map((t) => h('span', {}, t)),
         bar(pct), h('span', {}, `${pct}%`))),
     h('button', { class: 'icon-btn', 'aria-label': `Меню: ${q.name}`, onclick: () => partMenu(q) }, icon('more')));
 }
@@ -645,6 +675,14 @@ function finishRow() {
   if (editor.stats.currentRow < 0) toast(`«${q.name}» зв’язано повністю!`);
 }
 
+function turnPart() {
+  const q = part();
+  q.turned = !q.turned;
+  save();
+  render();
+  toast(q.turned ? 'Тепер ряд іде знизу вгору, а нові ряди додаються праворуч.' : 'Тепер ряд іде зліва направо, а нові ряди додаються зверху.');
+}
+
 const editor = {};
 function renderEditor() {
   const q = part(), p = project(), progress = state.mode === 'progress';
@@ -691,6 +729,7 @@ function renderEditor() {
       editor.barHost),
     h('div', { class: 'sub' }, editor.info,
       h('div', { class: 'sub-btns' }, editor.undo, editor.redo,
+        h('button', { class: 'icon-btn', 'aria-label': 'Повернути полотно', title: 'Повернути полотно', onclick: turnPart }, icon('turn')),
         h('button', { class: 'icon-btn', 'aria-label': 'Дрібніше', onclick: () => grid.zoom(grid.size / 1.3) }, icon('minus')),
         h('button', { class: 'icon-btn', 'aria-label': 'Більше', onclick: () => grid.zoom(grid.size * 1.3) }, icon('plus')),
         h('button', { class: 'icon-btn', 'aria-label': 'Показати повністю', onclick: () => grid.fit() }, icon('fit')))),
@@ -717,7 +756,7 @@ function updateEditor() {
   editor.barHost.replaceChildren(bar(pct));
   grid?.canvas.setAttribute('aria-label', `${q.name}: ${rows(s.rows)}, зв’язано ${pct}%`);
   if (state.mode === 'plan') {
-    editor.info.textContent = `${sts(s.maxStitches)} × ${rows(s.rows)}, ${num(s.widthCm)} × ${num(s.lengthCm)} см`;
+    editor.info.textContent = sizeText(q, s).join(', ');
     return;
   }
   const r = s.currentRow;

@@ -1,5 +1,5 @@
 // Сетка на canvas: рисует только видимые клетки, обрабатывает рисование, прокрутку и масштаб.
-import { SC, stitchOf, colorOf, line, clamp, rowInfo } from './logic.js';
+import { SC, stitchOf, colorOf, line, clamp, rowInfo, viewSize, fromView } from './logic.js';
 
 const LEFT = 38, BOTTOM = 24, PAD = 12, MIN = 2, MAX = 48;
 const PAPER = [221, 228, 224];
@@ -42,11 +42,11 @@ export class Grid {
   destroy() { this.dead = true; this.observer.disconnect(); }
 
   layout() {
-    const p = this.getPart();
+    const [cols, lines] = viewSize(this.getPart());
     this.vw = this.host.clientWidth;
     this.vh = this.host.clientHeight;
     if (!this.vw || !this.vh) return;
-    const gw = p.w * this.size, gh = p.h * this.size;
+    const gw = cols * this.size, gh = lines * this.size;
     const sw = Math.max(this.vw, LEFT + gw + PAD), sh = Math.max(this.vh, gh + BOTTOM + PAD);
     this.space.style.width = `${sw}px`;
     this.space.style.height = `${sh}px`;
@@ -61,8 +61,8 @@ export class Grid {
   }
 
   fit() {
-    const p = this.getPart();
-    const s = Math.min((this.host.clientWidth - LEFT - PAD) / p.w, (this.host.clientHeight - BOTTOM - PAD) / p.h);
+    const [cols, lines] = viewSize(this.getPart());
+    const s = Math.min((this.host.clientWidth - LEFT - PAD) / cols, (this.host.clientHeight - BOTTOM - PAD) / lines);
     this.size = clamp(s, MIN, 30);
     this.layout();
   }
@@ -72,7 +72,10 @@ export class Grid {
     this.size = Math.max(this.size, 22);
     this.layout();
     const p = this.getPart();
-    this.host.scrollTop = this.oy + (p.h - r) * this.size - this.vh * 0.65;
+    if (p.turned) {
+      this.host.scrollLeft = this.ox + r * this.size - this.vw * 0.5;
+      this.host.scrollTop = this.host.scrollHeight; // первая петля ряда внизу
+    } else this.host.scrollTop = this.oy + (p.h - r) * this.size - this.vh * 0.65;
     this.draw();
   }
 
@@ -92,11 +95,11 @@ export class Grid {
   }
 
   cellAt(x, y) {
-    const p = this.getPart();
-    return [
+    return fromView(
+      this.getPart(),
       Math.floor((x + this.host.scrollLeft - this.ox) / this.size),
-      p.h - 1 - Math.floor((y + this.host.scrollTop - this.oy) / this.size),
-    ];
+      Math.floor((y + this.host.scrollTop - this.oy) / this.size),
+    );
   }
 
   // --- Жесты ---
@@ -210,13 +213,14 @@ export class Grid {
 
   paint() {
     const p = this.getPart(), s = this.size, ctx = this.canvas.getContext('2d');
+    const [cols, lines] = viewSize(p);
     const progress = this.getMode() === 'progress';
     const dpr = window.devicePixelRatio || 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, this.vw, this.vh);
     const x0 = this.ox - this.host.scrollLeft, y0 = this.oy - this.host.scrollTop;
-    const cMin = Math.max(0, Math.floor((LEFT - x0) / s)), cMax = Math.min(p.w - 1, Math.floor((this.vw - x0) / s));
-    const dMin = Math.max(0, Math.floor(-y0 / s)), dMax = Math.min(p.h - 1, Math.floor((this.vh - BOTTOM - y0) / s));
+    const cMin = Math.max(0, Math.floor((LEFT - x0) / s)), cMax = Math.min(cols - 1, Math.floor((this.vw - x0) / s));
+    const dMin = Math.max(0, Math.floor(-y0 / s)), dMax = Math.min(lines - 1, Math.floor((this.vh - BOTTOM - y0) / s));
     const palette = this.getColors().map((c) => {
       const full = rgb(c.hex), pale = mix(PAPER, full, 0.3);
       const ink = (bg, a) => (isLight(bg) ? `rgba(20,40,37,${a})` : `rgba(255,255,255,${a})`);
@@ -228,9 +232,10 @@ export class Grid {
     const marks = [];
 
     for (let d = dMin; d <= dMax; d++) {
-      const r = p.h - 1 - d, y = y0 + d * s;
+      const y = y0 + d * s;
       for (let c = cMin; c <= cMax; c++) {
-        const i = r * p.w + c, code = p.cells[i], x = x0 + c * s;
+        const [st, r] = fromView(p, c, d);
+        const i = r * p.w + st, code = p.cells[i], x = x0 + c * s;
         if (!code) {
           if (s >= 9) {
             ctx.fillStyle = 'rgba(36,64,61,.16)';
@@ -264,10 +269,10 @@ export class Grid {
 
     // Каждые 10 петель и рядов — направляющая.
     ctx.beginPath();
-    const top = Math.max(0, y0), bottom = Math.min(this.vh, y0 + p.h * s);
-    const left = Math.max(0, x0), right = Math.min(this.vw, x0 + p.w * s);
-    for (let c = 10; c < p.w; c += 10) { const x = x0 + c * s - gap / 2; ctx.moveTo(x, top); ctx.lineTo(x, bottom); }
-    for (let r = 10; r < p.h; r += 10) { const y = y0 + (p.h - r) * s - gap / 2; ctx.moveTo(left, y); ctx.lineTo(right, y); }
+    const top = Math.max(0, y0), bottom = Math.min(this.vh, y0 + lines * s);
+    const left = Math.max(0, x0), right = Math.min(this.vw, x0 + cols * s);
+    for (let c = 10; c < cols; c += 10) { const x = x0 + c * s - gap / 2; ctx.moveTo(x, top); ctx.lineTo(x, bottom); }
+    for (let r = 10; r < lines; r += 10) { const y = y0 + (lines - r) * s - gap / 2; ctx.moveTo(left, y); ctx.lineTo(right, y); }
     // Светлая подложка видна на тёмной пряже, тёмная линия — на светлой.
     ctx.strokeStyle = 'rgba(255,255,255,.75)';
     ctx.lineWidth = 2.5;
@@ -280,10 +285,12 @@ export class Grid {
     if (current >= 0) {
       ctx.strokeStyle = '#c4285a';
       ctx.lineWidth = 2;
-      ctx.strokeRect(x0 - 1, y0 + (p.h - 1 - current) * s - 1, p.w * s + 1, s + 1);
+      if (p.turned) ctx.strokeRect(x0 + current * s - 1, y0 - 1, s + 1, lines * s + 1);
+      else ctx.strokeRect(x0 - 1, y0 + (p.h - 1 - current) * s - 1, p.w * s + 1, s + 1);
     }
 
-    // Номера рядов слева и петель снизу всегда на виду.
+    // Номера слева и снизу всегда на виду; текущий ряд выделен на своей оси.
+    const curY = p.turned ? 0 : current + 1, curX = p.turned ? current + 1 : 0;
     ctx.fillStyle = '#e9eeeb';
     ctx.fillRect(0, 0, LEFT - 2, this.vh);
     ctx.fillRect(0, this.vh - BOTTOM + 2, this.vw, BOTTOM);
@@ -291,19 +298,22 @@ export class Grid {
     const step = s >= 16 ? 1 : s >= 8 ? 5 : 10;
     ctx.textAlign = 'right';
     for (let d = dMin; d <= dMax; d++) {
-      const n = p.h - d;
-      if (n % step && n !== 1 && n - 1 !== current) continue;
-      ctx.fillStyle = n - 1 === current ? '#c4285a' : '#4d6661';
-      ctx.font = `${n - 1 === current ? 700 : 500} 11px system-ui, sans-serif`;
+      const n = lines - d;
+      if (n % step && n !== 1 && n !== curY) continue;
+      ctx.fillStyle = n === curY ? '#c4285a' : '#4d6661';
+      ctx.font = `${n === curY ? 700 : 500} 11px system-ui, sans-serif`;
       ctx.fillText(n, LEFT - 8, y0 + (d + 0.5) * s);
     }
-    ctx.fillStyle = '#4d6661';
-    ctx.font = '500 11px system-ui, sans-serif';
     ctx.textAlign = 'center';
     const cStep = s >= 26 ? 1 : s >= 8 ? 5 : 10;
     for (let c = cMin; c <= cMax; c++) {
       const x = x0 + (c + 0.5) * s;
-      if (((c + 1) % cStep === 0 || c === 0) && x > LEFT) ctx.fillText(c + 1, x, this.vh - BOTTOM / 2 + 2);
+      const n = c + 1, now = n === curX;
+      // Номер текущего ряда важнее соседних, чтобы они не слипались.
+      if (x <= LEFT || (!now && ((n % cStep && n !== 1) || (curX && Math.abs(n - curX) * s < 24)))) continue;
+      ctx.fillStyle = now ? '#c4285a' : '#4d6661';
+      ctx.font = `${now ? 700 : 500} 11px system-ui, sans-serif`;
+      ctx.fillText(n, x, this.vh - BOTTOM / 2 + 2);
     }
   }
 }
