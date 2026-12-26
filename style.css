@@ -119,3 +119,15 @@ legend { display: flex; align-items: center; gap: 6px; padding: 0 0 6px; }
   .sub { flex-wrap: wrap; }
   .sub-btns { margin-left: auto; }
 }
+
+.segments, .segments-box { display: grid; gap: 10px; }
+.segments-box .btn { justify-self: start; }
+.segment { display: grid; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.segment-head { display: flex; gap: 8px; }
+.segment select { flex: 1 1 0; width: 100%; min-width: 0; min-height: 44px; padding: 8px 2px; border: 1px solid #93a59f; border-radius: 8px; background: #fff; }
+.segment-head { gap: 6px; }
+.segment [hidden] { display: none; }
+.stage-head { align-items: center; justify-content: space-between; min-height: 44px; }
+.total { font-weight: 700; font-variant-numeric: tabular-nums; }
+.total.bad { color: #a81f3f; }
+@media (max-width: 640px) { .compose { width: 100%; } }

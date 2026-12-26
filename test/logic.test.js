@@ -78,6 +78,46 @@ test('удаляется только неиспользуемый цвет, о�
   assert.equal(L.stitchOf(pr.parts[0].cells[0]), L.SC);
 });
 
+test('ряд из разных столбиков: 12 без накида и 98 с накидом', () => {
+  const segments = [{ n: 12, code: sc }, { n: 98, code: dc }];
+  const p = L.newPart({ name: 'A', bottomW: 110, h: 3, segments });
+  for (let r = 0; r < 3; r++) assert.deepEqual(L.rowSegments(p, r), segments);
+  assert.deepEqual(L.rowSegments(L.resizePart(p, 110, 5, dc), 4), segments);
+});
+
+test('при сужении планка сохраняет число петель', () => {
+  const p = L.newPart({ name: 'A', bottomW: 20, topW: 10, h: 2, segments: [{ n: 3, code: sc }, { n: 14, code: dc }, { n: 3, code: sc }] });
+  assert.deepEqual(L.rowSegments(p, 1).map((s) => s.n), [3, 4, 3]);
+  assert.equal(L.fitSegments([{ n: 5, code: sc }, { n: 9, code: dc }], 3).length, 3);
+});
+
+test('состав ряда меняет только выбранные ряды и не заполняет вырез', () => {
+  const p = L.newPart({ name: 'A', bottomW: 6, h: 3, code: dc });
+  p.cells[6 + 2] = 0;
+  const ch = L.composeRows(p, 1, 1, [{ n: 3, code: sc }, { n: 2, code: dc }]);
+  assert.deepEqual([...ch.keys()], [6, 7, 9]);
+  assert.ok([...ch.values()].every((c) => c === sc));
+});
+
+test('спинка расширяется, идёт ровно и сужается', () => {
+  const p = L.newPart({ name: 'Спинка', bottomW: 10, segments: [{ n: 2, code: sc }, { n: 8, code: dc }], stages: [{ h: 5, w: 18 }, { h: 3, w: 18 }, { h: 4, w: 10 }] });
+  assert.equal(p.h, 12);
+  assert.equal(p.w, 18);
+  const widths = [...Array(12).keys()].map((r) => L.rowInfo(p, r, gauge).total);
+  assert.deepEqual(widths, [10, 12, 14, 16, 18, 18, 18, 18, 16, 14, 12, 10]);
+  for (let r = 0; r < 12; r++) assert.equal(L.rowSegments(p, r)[0].n, 2);
+  assert.equal(p.cells.slice(0, 18).findIndex(Boolean), 4);
+});
+
+test('форма меняется только с одного края', () => {
+  const right = L.shape(10, [{ h: 3, w: 10 }, { h: 5, w: 5, side: 'right' }]);
+  assert.equal(right.w, 10);
+  assert.ok(right.rows.every((r) => r.start === 0));
+  const left = L.shape(10, [{ h: 5, w: 14, side: 'left' }, { h: 4, w: 6, side: 'left' }]);
+  assert.equal(left.w, 14);
+  assert.ok(left.rows.every((r) => r.start + r.width === 14));
+});
+
 test('линия без пропусков', () => {
   assert.deepEqual(L.line(0, 0, 3, 0), [[0, 0], [1, 0], [2, 0], [3, 0]]);
   assert.deepEqual(L.line(2, 2, 2, 2), [[2, 2]]);

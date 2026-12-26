@@ -1,7 +1,7 @@
 // Сетка на canvas: рисует только видимые клетки, обрабатывает рисование, прокрутку и масштаб.
 import { SC, stitchOf, colorOf, line, clamp, rowInfo } from './logic.js';
 
-const LEFT = 38, BOTTOM = 24, PAD = 12, MIN = 5, MAX = 48;
+const LEFT = 38, BOTTOM = 24, PAD = 12, MIN = 2, MAX = 48;
 const PAPER = [221, 228, 224];
 
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
@@ -220,9 +220,11 @@ export class Grid {
     const palette = this.getColors().map((c) => {
       const full = rgb(c.hex), pale = mix(PAPER, full, 0.3);
       const ink = (bg, a) => (isLight(bg) ? `rgba(20,40,37,${a})` : `rgba(255,255,255,${a})`);
-      return { full: css(full), pale: css(pale), inkFull: ink(full, 0.85), inkPale: ink(pale, 0.4) };
+      // При мелком масштабе значков нет, поэтому столбики без накида рисуем другим оттенком.
+      const shade = (c) => css(mix(c, isLight(c) ? [28, 51, 48] : [255, 255, 255], 0.28));
+      return { full: css(full), pale: css(pale), fullSc: shade(full), paleSc: shade(pale), inkFull: ink(full, 0.85), inkPale: ink(pale, 0.4) };
     });
-    const gap = s >= 9 ? 1 : 0.5;
+    const gap = s >= 9 ? 1 : s >= 4 ? 0.5 : 0;
     const marks = [];
 
     for (let d = dMin; d <= dMax; d++) {
@@ -237,13 +239,14 @@ export class Grid {
           continue;
         }
         const col = palette[colorOf(code)], solid = !progress || p.done[i];
+        const alt = s < 12 && stitchOf(code) === SC;
         if (solid) {
-          ctx.fillStyle = col.full;
+          ctx.fillStyle = alt ? col.fullSc : col.full;
           ctx.fillRect(x, y, s - gap, s - gap);
         } else {
           // Не связано: бледная клетка с отступом, чтобы отличалась и для белой пряжи.
           const inset = s * 0.16;
-          ctx.fillStyle = col.pale;
+          ctx.fillStyle = alt ? col.paleSc : col.pale;
           ctx.fillRect(x + inset, y + inset, s - gap - 2 * inset, s - gap - 2 * inset);
         }
         if (s >= 12) marks.push([x, y, stitchOf(code), solid ? col.inkFull : col.inkPale]);

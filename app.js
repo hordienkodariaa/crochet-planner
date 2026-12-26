@@ -41,6 +41,8 @@ const ICON = {
   minus: 'M5 12h14',
   fit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   more: 'M5 11.5v1M12 11.5v1M19 11.5v1',
+  close: 'M6 6l12 12M18 6L6 18',
+  rows: 'M4 6h5M12 6h8M4 12h5M12 12h8M4 18h5M12 18h8',
   check: 'M5 13l5 5L19 7',
 };
 function icon(name) {
@@ -174,8 +176,8 @@ function gaugeDialog(after) {
 
 // Два связанных поля: петли/ряды и сантиметры.
 function linked(label, unit, count, per10, onInput) {
-  const n = h('input', { type: 'number', inputmode: 'numeric', min: 1, step: 1, value: count, 'aria-label': `${label}, ${unit}` });
-  const cm = h('input', { type: 'number', inputmode: 'decimal', min: 0, step: 'any', 'aria-label': `${label}, см` });
+  const n = h('input', { type: 'number', inputmode: 'numeric', min: 1, step: 1, value: count, 'aria-label': `${label || 'Кількість'}, ${unit}` });
+  const cm = h('input', { type: 'number', inputmode: 'decimal', min: 0, step: 'any', 'aria-label': `${label || 'Кількість'}, см` });
   let last = 'n';
   const round = (v) => Math.round(v * 10) / 10;
   const sync = () => {
@@ -188,57 +190,215 @@ function linked(label, unit, count, per10, onInput) {
   return {
     sync,
     get value() { return +n.value; },
-    copy(from) { [n.value, cm.value, last] = from.raw(); },
-    raw: () => [n.value, cm.value, last],
-    el: h('div', { class: 'linked' }, h('span', {}, label),
+    set(count) { n.value = count; last = 'n'; sync(); },
+    focus() { n.focus(); n.select(); },
+    el: h('div', { class: 'linked' }, label && h('span', {}, label),
       h('label', {}, n, h('small', {}, unit)), h('i', {}, '='), h('label', {}, cm, h('small', {}, 'см'))),
   };
 }
 
-function partDialog(existing) {
+// Список участков ряда: сколько петель, какие столбики, какой цвет.
+function segmentEditor(initial, onChange) {
   const p = project();
-  let stitch = existing ? mainStitch(existing) : L.DC;
-  let topTouched = false;
-  const g = () => p.gauge[stitch === L.SC ? 'sc' : 'dc'];
-  const name = h('input', { value: existing?.name ?? '', maxlength: 80, placeholder: 'Наприклад, спинка', autofocus: !existing });
-  const width = linked(existing ? 'Ширина сітки' : 'Ширина внизу', 'петель', existing?.w ?? 60, () => g().st, () => !topTouched && top.copy(width));
-  const top = linked('Ширина вгорі', 'петель', 60, () => g().st, () => { topTouched = true; });
-  const height = linked('Довжина', 'рядів', existing?.h ?? 40, () => g().rows);
-  const radio = (v, label) => h('label', { class: 'choice' },
-    h('input', { type: 'radio', name: 'stitch', checked: stitch === v, onchange: () => { stitch = v; [width, top, height].forEach((x) => x.sync()); } }),
-    icon(v === L.SC ? 'sc' : 'dc'), label);
-  const color = h('select', {}, p.colors.map((c, i) => h('option', { value: i }, c.name)));
-  color.value = existing ? 0 : Math.min(ui.color, p.colors.length - 1);
-  dialog(existing ? 'Назва й розмір' : 'Нова частина', h('div', {},
+  const items = [];
+  const list = h('div', { class: 'segments' });
+  const gaugeOf = (it) => p.gauge[it.stitch.value];
+  const add = ({ n, code }) => {
+    const it = {};
+    const select = (label, options, value, change) => {
+      const el = h('select', { 'aria-label': label, onchange: change }, options.map(([v, t]) => h('option', { value: v }, t)));
+      el.value = value;
+      return el;
+    };
+    it.stitch = select('Стовпчики', [['dc', 'З накидом'], ['sc', 'Без накиду']], L.stitchOf(code) === L.SC ? 'sc' : 'dc', () => { it.count.sync(); changed(); });
+    it.color = select('Колір', p.colors.map((c, i) => [i, c.name]), L.colorOf(code), () => changed());
+    it.count = linked('', 'петель', n, () => gaugeOf(it).st, () => changed());
+    it.remove = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Прибрати', onclick: () => { items.splice(items.indexOf(it), 1); it.el.remove(); changed(); } }, icon('close'));
+    it.el = h('div', { class: 'segment' }, h('div', { class: 'segment-head' }, it.stitch, it.color, it.remove), it.count.el);
+    items.push(it);
+    list.append(it.el);
+  };
+  const code = (it) => L.cellCode(it.stitch.value === 'sc' ? L.SC : L.DC, +it.color.value);
+  const changed = () => {
+    items.forEach((it) => { it.remove.hidden = items.length === 1; });
+    onChange?.();
+  };
+  const reset = (segments) => { items.length = 0; list.replaceChildren(); segments.forEach(add); changed(); };
+  const api = {
+    reset,
+    get value() { return items.map((it) => ({ n: it.count.value, code: code(it) })); },
+    get valid() { return items.every((it) => Number.isInteger(it.count.value) && it.count.value >= 1); },
+    get total() { return items.reduce((a, it) => a + it.count.value, 0); },
+    get cm() { return items.reduce((a, it) => a + L.toCm(it.count.value, gaugeOf(it).st), 0); },
+    // Высоту ряда задают столбики с накидом, если они есть.
+    get rowsPer10() { return p.gauge[items.some((it) => it.stitch.value === 'dc') ? 'dc' : 'sc'].rows; },
+    el: h('div', { class: 'segments-box' }, list,
+      h('button', {
+        type: 'button', class: 'btn', onclick: () => {
+          const last = code(items.at(-1));
+          add({ n: 10, code: L.cellCode(L.stitchOf(last) === L.SC ? L.DC : L.SC, L.colorOf(last)) });
+          changed();
+          items.at(-1).count.focus();
+        },
+      }, icon('plus'), 'Додати інші стовпчики')),
+  };
+  api.init = () => reset(initial);
+  return api;
+}
+
+// Участки формы: длина и ширина в конце. Пока ширину не трогали, она равна предыдущей.
+function stageEditor(seg) {
+  const items = [];
+  const list = h('div', { class: 'segments' });
+  const total = h('p', { class: 'total', 'aria-live': 'polite' });
+  const st = () => (seg.cm ? (seg.total / seg.cm) * 10 : project().gauge.dc.st);
+  const sync = () => {
+    let prev = seg.total;
+    items.forEach((it, i) => {
+      if (it.touched) it.width.sync(); else it.width.set(prev);
+      it.rows.sync();
+      const w = it.width.value;
+      it.title.textContent = `${i + 1}. ${!w || w === prev ? 'Рівно' : w > prev ? 'Розширення' : 'Звуження'}`;
+      it.side.hidden = !w || w === prev;
+      it.remove.hidden = items.length === 1;
+      prev = w;
+    });
+    const n = items.reduce((a, it) => a + it.rows.value, 0);
+    total.textContent = `Разом: ${rows(n)}, ${num(L.toCm(n, seg.rowsPer10))} см`;
+  };
+  const add = (count) => {
+    const it = { touched: false, title: h('b', {}) };
+    it.rows = linked('Довжина', 'рядів', count, () => seg.rowsPer10, () => sync());
+    it.width = linked('Ширина в кінці', 'петель', seg.total, st, () => { it.touched = true; sync(); });
+    it.side = h('select', { 'aria-label': 'З якого боку змінюється ширина' },
+      [['both', 'З обох боків'], ['left', 'Лише зліва'], ['right', 'Лише справа']].map(([v, t]) => h('option', { value: v }, t)));
+    it.remove = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Прибрати ділянку', onclick: () => { items.splice(items.indexOf(it), 1); it.el.remove(); sync(); } }, icon('close'));
+    it.el = h('div', { class: 'segment' }, h('div', { class: 'segment-head stage-head' }, it.title, it.remove), it.rows.el, it.width.el, it.side);
+    items.push(it);
+    list.append(it.el);
+  };
+  add(40);
+  return {
+    sync,
+    get value() { return items.map((it) => ({ h: it.rows.value, w: it.width.value, side: it.side.value })); },
+    el: h('div', { class: 'segments-box' }, list, total,
+      h('button', { type: 'button', class: 'btn', onclick: () => { add(10); sync(); items.at(-1).rows.focus(); } }, icon('plus'), 'Додати ділянку')),
+  };
+}
+
+function partDialog(existing) {
+  if (existing) { resizeDialog(existing); return; }
+  const p = project();
+  const name = h('input', { maxlength: 80, placeholder: 'Наприклад, спинка', autofocus: true });
+  const total = h('p', { class: 'total', 'aria-live': 'polite' });
+  const seg = segmentEditor([{ n: 60, code: L.cellCode(L.DC, Math.min(ui.color, p.colors.length - 1)) }], () => {
+    total.textContent = `Разом унизу: ${sts(seg.total)}, ${num(seg.cm)} см`;
+    form.sync();
+  });
+  const form = stageEditor(seg);
+  seg.init();
+  dialog('Нова частина', h('div', {},
     field('Назва', name),
-    h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Основна петля' }, radio(L.DC, 'З накидом'), radio(L.SC, 'Без накиду')),
-    width.el, !existing && top.el, height.el,
-    field(existing ? 'Колір нових клітинок' : 'Основний колір', color),
-    h('p', { class: 'note' }, existing
-      ? 'Петлі додаються й забираються справа, ряди зверху. Малюнок і прогрес решти клітинок збережуться.'
-      : 'Для рукава постав різну ширину внизу та вгорі. Пройму й горловину потім виріжеш клітинками «Немає петлі».')), {
-    submit: existing ? 'Зберегти' : 'Створити частину',
+    h('fieldset', {}, h('legend', {}, 'З чого складається ряд, зліва направо'), seg.el),
+    total,
+    h('fieldset', {}, h('legend', {}, 'Форма, знизу вгору'), form.el),
+    h('p', { class: 'note' }, 'Коли частина розширюється або звужується, змінюється найбільша група стовпчиків, решта лишається як є. Окремі ряди можна змінити потім кнопкою «Склад ряду», а пройму й горловину вирізати клітинками «Немає петлі».')), {
+    submit: 'Створити частину',
     onSubmit: () => {
-      const n = name.value.trim(), w = width.value, t = top.value, len = height.value;
+      const n = name.value.trim(), w = seg.total, stages = form.value;
       if (!n) return 'Напиши назву частини.';
-      const ok = (v, max) => Number.isInteger(v) && v >= 1 && v <= max;
-      if (!ok(w, L.MAX_W) || (!existing && !ok(t, L.MAX_W))) return `Ширина: ціле число від 1 до ${L.MAX_W} петель.`;
-      if (!ok(len, L.MAX_H)) return `Довжина: ціле число від 1 до ${L.MAX_H} рядів.`;
-      const code = L.cellCode(stitch, +color.value);
-      if (existing) {
-        const changed = w !== existing.w || len !== existing.h;
-        p.parts[p.parts.indexOf(existing)] = { ...(changed ? L.resizePart(existing, w, len, code) : existing), name: n };
-        if (changed) history.delete(existing.id);
-      } else {
-        const created = L.newPart({ name: n, bottomW: w, topW: t, h: len, code });
-        p.parts.push(created);
-        ui.stitch = stitch === L.SC ? 'sc' : 'dc';
-        ui.color = +color.value;
-        state.partId = created.id;
-        state.mode = 'plan';
+      if (!seg.valid) return 'Кількість петель: ціле число від 1.';
+      for (const s of stages) {
+        const msg = sizeError(w, s.h) || sizeError(s.w, s.h);
+        if (msg) return msg;
       }
+      const msg = sizeError(L.shape(w, stages).w, stages.reduce((a, s) => a + s.h, 0));
+      if (msg) return `Уся частина завелика. ${msg}`;
+      const created = L.newPart({ name: n, bottomW: w, segments: seg.value, stages });
+      p.parts.push(created);
+      state.partId = created.id;
+      state.mode = 'plan';
       save();
       render();
+    },
+  });
+}
+function sizeError(w, len) {
+  const ok = (v, max) => Number.isInteger(v) && v >= 1 && v <= max;
+  if (!ok(w, L.MAX_W)) return `Ширина: ціле число від 1 до ${L.MAX_W} петель.`;
+  if (!ok(len, L.MAX_H)) return `Довжина: ціле число від 1 до ${L.MAX_H} рядів.`;
+  return '';
+}
+
+function resizeDialog(q) {
+  const p = project();
+  let stitch = mainStitch(q);
+  const g = () => p.gauge[stitch === L.SC ? 'sc' : 'dc'];
+  const name = h('input', { value: q.name, maxlength: 80 });
+  const width = linked('Ширина сітки', 'петель', q.w, () => g().st);
+  const height = linked('Довжина', 'рядів', q.h, () => g().rows);
+  const radio = (v, label) => h('label', { class: 'choice' },
+    h('input', { type: 'radio', name: 'stitch', checked: stitch === v, onchange: () => { stitch = v; width.sync(); height.sync(); } }),
+    icon(v === L.SC ? 'sc' : 'dc'), label);
+  const color = h('select', {}, p.colors.map((c, i) => h('option', { value: i }, c.name)));
+  dialog('Назва й розмір', h('div', {},
+    field('Назва', name), width.el, height.el,
+    h('fieldset', {}, h('legend', {}, 'Петлі, що додаються справа'),
+      h('div', { class: 'choices' }, radio(L.DC, 'З накидом'), radio(L.SC, 'Без накиду'))),
+    field('Їхній колір', color),
+    h('p', { class: 'note' }, 'Нові ряди додаються зверху й повторюють склад верхнього ряду. Малюнок і прогрес решти клітинок збережуться.')), {
+    onSubmit: () => {
+      const n = name.value.trim(), w = width.value, len = height.value;
+      if (!n) return 'Напиши назву частини.';
+      const msg = sizeError(w, len);
+      if (msg) return msg;
+      const changed = w !== q.w || len !== q.h;
+      p.parts[p.parts.indexOf(q)] = { ...(changed ? L.resizePart(q, w, len, L.cellCode(stitch, +color.value)) : q), name: n };
+      if (changed) history.delete(q.id);
+      save();
+      render();
+    },
+  });
+}
+
+// Меняет состав одного или нескольких рядов в готовом плане.
+function rowsDialog() {
+  const q = part();
+  const from = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: q.h, value: 1 });
+  const to = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: q.h, value: q.h });
+  const total = h('p', { class: 'total', 'aria-live': 'polite' });
+  const valid = (v) => Number.isInteger(v) && v >= 1 && v <= q.h;
+  const inRow = () => (valid(+from.value) ? L.rowInfo(q, +from.value - 1, project().gauge).total : 0);
+  const update = () => {
+    total.textContent = `Разом: ${num(seg.total)} із ${num(inRow())} п. у ряду ${from.value || '?'}`;
+    total.classList.toggle('bad', seg.total !== inRow());
+  };
+  const seg = segmentEditor([], update);
+  const loadRow = () => {
+    const now = inRow() ? L.rowSegments(q, +from.value - 1) : [];
+    // Пёстрый ряд не разворачиваем в десятки участков.
+    seg.reset(now.length && now.length <= 12 ? now : [{ n: inRow() || 1, code: now[0]?.code ?? L.cellCode(L.DC, 0) }]);
+  };
+  from.addEventListener('change', loadRow);
+  loadRow();
+  dialog('Склад ряду', h('div', {},
+    h('div', { class: 'pair' }, field('Від ряду', from), field('До ряду', to)),
+    h('fieldset', {}, h('legend', {}, 'Стовпчики зліва направо'), seg.el),
+    total,
+    h('p', { class: 'note' }, 'Якщо інші ряди ширші або вужчі, у них зміниться найбільша ділянка. Вирізи й прогрес збережуться.')), {
+    submit: 'Застосувати',
+    onSubmit: () => {
+      const a = +from.value, b = +to.value;
+      if (!valid(a) || !valid(b) || a > b) return `Ряди: від 1 до ${q.h}, перший не більший за останній.`;
+      if (!inRow()) return `У ряду ${a} немає петель.`;
+      if (!seg.valid) return 'Кількість петель: ціле число від 1.';
+      if (seg.total !== inRow()) return `У ряду ${a} зараз ${sts(inRow())}, а в складі ${num(seg.total)}. Числа мають збігатися.`;
+      const changes = new Map();
+      for (const [i, code] of L.composeRows(q, a - 1, b - 1, seg.value)) {
+        changes.set(i, [q.cells[i], q.done[i]]);
+        q.cells[i] = code;
+      }
+      if (changes.size) commit(changes);
     },
   });
 }
@@ -516,6 +676,7 @@ function renderEditor() {
         h('button', { class: 'link', onclick: () => colorDialog(ui.color) }, 'Змінити колір')),
       h('div', { class: 'group', role: 'group', 'aria-label': 'Чим зафарбовувати' },
         toggle('tool', 'cell', 'Клітинка'), toggle('tool', 'row', 'Ряд'), !progress && toggle('tool', 'area', 'Область'), toggle('tool', 'hand', 'Рухати')),
+      !progress && h('button', { class: 'btn compose', onclick: rowsDialog }, icon('rows'), 'Склад ряду'),
       progress && editor.finish,
     ].filter(Boolean));
   };

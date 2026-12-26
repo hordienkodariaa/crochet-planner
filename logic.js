@@ -30,20 +30,76 @@ export function newProject(name) {
   };
 }
 
-// Деталь с линейным изменением ширины от bottomW (внизу) до topW (вверху).
-export function newPart({ name, bottomW, topW = bottomW, h, code }) {
-  const w = Math.max(bottomW, topW);
-  const cells = new Uint16Array(w * h);
-  for (let r = 0; r < h; r++) {
-    const t = h === 1 ? 0 : r / (h - 1);
-    const rw = Math.round(bottomW + (topW - bottomW) * t);
-    const start = Math.floor((w - rw) / 2);
-    cells.fill(code, r * w + start, r * w + start + rw);
-  }
-  return { id: uid(), name, w, h, cells, done: new Uint8Array(w * h) };
+// Состав ряда: [{ n: петель, code }] слева направо. Если ряд шире или уже состава,
+// меняется самый большой участок, а края (например, планка) сохраняют число петель.
+export function fitSegments(segments, width) {
+  const out = new Uint16Array(width);
+  const total = segments.reduce((a, s) => a + s.n, 0);
+  const big = segments.reduce((best, s, i) => (s.n > segments[best].n ? i : best), 0);
+  let i = 0;
+  segments.forEach((s, k) => {
+    const n = k === big ? Math.max(0, s.n + width - total) : s.n;
+    out.fill(s.code, i, i + n);
+    i += n;
+  });
+  return out;
 }
 
-// Ряды добавляются/убираются сверху, петли — справа.
+// Из чего состоит ряд сейчас (пустые клетки пропускаются).
+export function rowSegments(part, r) {
+  const out = [];
+  for (let i = r * part.w; i < (r + 1) * part.w; i++) {
+    const code = part.cells[i];
+    if (!code) continue;
+    if (out.at(-1)?.code === code) out.at(-1).n++;
+    else out.push({ n: 1, code });
+  }
+  return out;
+}
+
+// Новые клетки рядов from..to: Map(индекс -> код). Форма детали не меняется.
+export function composeRows(part, from, to, segments) {
+  const out = new Map();
+  for (let r = from; r <= to; r++) {
+    const idx = [];
+    for (let i = r * part.w; i < (r + 1) * part.w; i++) if (part.cells[i]) idx.push(i);
+    fitSegments(segments, idx.length).forEach((code, k) => {
+      if (part.cells[idx[k]] !== code) out.set(idx[k], code);
+    });
+  }
+  return out;
+}
+
+// Форма детали снизу вверх. stages: [{ h: рядов, w: ширина в конце, side }], ширина внутри
+// участка меняется равномерно; side: 'both' | 'left' | 'right' — с какого края.
+// Возвращает ширину сетки и для каждого ряда { start, width }.
+export function shape(bottomW, stages) {
+  const list = [];
+  let width = bottomW, left = 0;
+  stages.forEach((s, k) => {
+    const from = width, fromLeft = left;
+    const share = { both: 0.5, left: 1, right: 0 }[s.side ?? 'both'];
+    for (let i = 0; i < s.h; i++) {
+      // Первый ряд детали — ровно bottomW, дальше каждый участок продолжает предыдущий.
+      const t = k ? (i + 1) / s.h : s.h > 1 ? i / (s.h - 1) : 0;
+      width = Math.round(from + (s.w - from) * t);
+      left = fromLeft - (width - from) * share;
+      list.push({ start: left, width });
+    }
+  });
+  const min = Math.min(...list.map((r) => r.start));
+  for (const r of list) r.start = Math.floor(r.start - min);
+  return { w: Math.max(...list.map((r) => r.start + r.width)), rows: list };
+}
+
+export function newPart({ name, bottomW, topW = bottomW, h, code, segments = [{ n: bottomW, code }], stages = [{ h, w: topW }] }) {
+  const { w, rows: list } = shape(bottomW, stages);
+  const cells = new Uint16Array(w * list.length);
+  list.forEach((row, r) => cells.set(fitSegments(segments, row.width), r * w + row.start));
+  return { id: uid(), name, w, h: list.length, cells, done: new Uint8Array(cells.length) };
+}
+
+// Ряды добавляются/убираются сверху и повторяют состав верхнего ряда, петли — справа.
 export function resizePart(part, w, h, code) {
   const cells = new Uint16Array(w * h).fill(code);
   const done = new Uint8Array(w * h);
@@ -52,6 +108,11 @@ export function resizePart(part, w, h, code) {
       cells[r * w + c] = part.cells[r * part.w + c];
       done[r * w + c] = part.done[r * part.w + c];
     }
+  }
+  const top = rowSegments(part, part.h - 1);
+  if (top.length) {
+    const row = fitSegments(top, part.w).subarray(0, w);
+    for (let r = part.h; r < h; r++) cells.set(row, r * w);
   }
   return { ...part, w, h, cells, done };
 }
