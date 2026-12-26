@@ -1,0 +1,10 @@
+{
+  "name": "Петлі: схеми для в’язання гачком",
+  "short_name": "Петлі",
+  "lang": "uk",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#e9eeeb",
+  "theme_color": "#24403d",
+  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }]
+}

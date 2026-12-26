@@ -1,0 +1,605 @@
+import * as L from './logic.js';
+import { Grid } from './grid.js';
+
+const KEY = 'crochet-planner';
+const $app = document.getElementById('app');
+const $toast = document.getElementById('toast');
+
+// --- Мелкие помощники ---
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value' || k === 'checked') el[k] = v;
+    else if (k === 'style') el.style.cssText = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat().filter((x) => x != null && x !== false));
+  return el;
+}
+const num = (n, digits = 1) => n.toLocaleString('uk-UA', { maximumFractionDigits: digits });
+const plural = (n, one, few, many) => {
+  const a = n % 100, b = n % 10;
+  return `${num(n)} ${a > 10 && a < 20 ? many : b === 1 ? one : b > 1 && b < 5 ? few : many}`;
+};
+const sts = (n) => plural(n, 'петля', 'петлі', 'петель');
+const rows = (n) => plural(n, 'ряд', 'ряди', 'рядів');
+const ICON = {
+  dc: 'M12 4v16M7 4h10M8 14l8-5',
+  sc: 'M6 6l12 12M18 6L6 18',
+  color: 'M12 3s6 7 6 11a6 6 0 0 1-12 0c0-4 6-11 6-11z',
+  empty: 'M5 5h14v14H5zM5 19L19 5',
+  cell: 'M8 8h8v8H8z',
+  row: 'M3 9h18v6H3zM9 9v6M15 9v6',
+  area: 'M4 4h16v16H4zM4 12h16M12 4v16',
+  hand: 'M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3',
+  undo: 'M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3',
+  redo: 'M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h3',
+  back: 'M15 5l-7 7 7 7',
+  plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  fit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  more: 'M5 11.5v1M12 11.5v1M19 11.5v1',
+  check: 'M5 13l5 5L19 7',
+};
+function icon(name) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', ICON[name]);
+  svg.append(path);
+  return svg;
+}
+let toastTimer;
+function toast(msg) {
+  $toast.textContent = msg;
+  $toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $toast.classList.remove('show'), 4500);
+}
+
+// --- Данные ---
+const state = { projects: [], projectId: null, partId: null, mode: 'plan' };
+const ui = { stitch: 'dc', color: 0, tool: 'cell' };
+const history = new Map(); // id части -> { undo, redo }
+let grid = null, saveTimer = null;
+
+const project = () => state.projects.find((p) => p.id === state.projectId) ?? state.projects[0];
+const part = () => project()?.parts.find((p) => p.id === state.partId);
+
+function load() {
+  const raw = localStorage.getItem(KEY);
+  if (!raw) return;
+  const data = JSON.parse(raw);
+  state.projects = L.deserialize(data);
+  state.projectId = data.projectId ?? null;
+}
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ ...L.serialize(state.projects), projectId: state.projectId }));
+  } catch (err) {
+    console.error(err);
+    toast('Не вдалося зберегти. Завантаж копію через меню проєкту, щоб не втратити зміни.');
+  }
+}
+const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(save, 300); };
+addEventListener('pagehide', () => saveTimer && save());
+document.addEventListener('visibilitychange', () => document.hidden && saveTimer && save());
+// Приложение открыто в другой вкладке: берём её изменения.
+addEventListener('storage', (e) => {
+  if (e.key !== KEY || !e.newValue) return;
+  try {
+    const current = state.projectId;
+    load();
+    state.projectId = current;
+    history.clear();
+    document.querySelectorAll('dialog').forEach((d) => d.close());
+    render();
+  } catch (err) { console.error(err); }
+});
+
+// --- Диалоги ---
+function dialog(title, body, { submit = 'Зберегти', danger, onSubmit, extra } = {}) {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const form = h('form', {
+    novalidate: true,
+    onsubmit: (e) => {
+      e.preventDefault();
+      const msg = onSubmit?.();
+      if (msg) error.textContent = msg;
+      else d.close();
+    },
+  },
+  h('h2', {}, title), body, error,
+  h('div', { class: 'actions' }, extra,
+    h('button', { type: 'button', class: 'btn quiet', onclick: () => d.close() }, onSubmit ? 'Скасувати' : 'Закрити'),
+    onSubmit && h('button', { type: 'submit', class: `btn ${danger ? 'danger' : 'primary'}` }, submit)));
+  const d = h('dialog', { onclose: () => d.remove(), 'aria-label': title }, form);
+  document.body.append(d);
+  d.showModal();
+  return d;
+}
+const confirmDialog = (title, text, submit, run) =>
+  dialog(title, h('p', {}, text), { submit, danger: true, onSubmit: run });
+
+function field(label, input, hint) {
+  return h('label', { class: 'field' }, h('span', {}, label), input, hint && h('small', {}, hint));
+}
+
+function menu(title, items) {
+  const d = dialog(title, h('div', { class: 'menu' }, items.map(([label, run, cls]) =>
+    h('button', { type: 'button', class: cls ?? '', onclick: () => { d.close(); run(); } }, label))));
+}
+
+function nameDialog(title, value, submit, run) {
+  const input = h('input', { value, maxlength: 80, autofocus: true });
+  dialog(title, field('Назва', input), {
+    submit,
+    onSubmit: () => {
+      const name = input.value.trim();
+      if (!name) return 'Напиши назву.';
+      run(name);
+    },
+  });
+}
+
+function gaugeDialog(after) {
+  const p = project();
+  const inp = (k, f) => h('input', { type: 'number', inputmode: 'decimal', step: 'any', min: 1, max: 200, value: p.gauge[k][f] });
+  const f = { dc: { st: inp('dc', 'st'), rows: inp('dc', 'rows') }, sc: { st: inp('sc', 'st'), rows: inp('sc', 'rows') } };
+  const block = (k, label) => h('fieldset', {}, h('legend', {}, icon(k), label),
+    h('div', { class: 'pair' }, field('Петель у 10 см', f[k].st), field('Рядів у 10 см', f[k].rows)));
+  dialog('Щільність в’язання', h('div', {},
+    h('p', {}, 'Зв’яжи зразок і порахуй петлі та ряди в 10 см. За цими числами рахуються всі сантиметри.'),
+    block('dc', 'З накидом'), block('sc', 'Без накиду')), {
+    onSubmit: () => {
+      const next = {};
+      for (const k of ['dc', 'sc']) {
+        next[k] = { st: +f[k].st.value, rows: +f[k].rows.value };
+        if (![next[k].st, next[k].rows].every((v) => v > 0 && v <= 200)) return 'Потрібні числа більші за 0 і не більші за 200.';
+      }
+      p.gauge = next;
+      p.gaugeSet = true;
+      save();
+      render();
+      after?.();
+    },
+  });
+}
+
+// Два связанных поля: петли/ряды и сантиметры.
+function linked(label, unit, count, per10, onInput) {
+  const n = h('input', { type: 'number', inputmode: 'numeric', min: 1, step: 1, value: count, 'aria-label': `${label}, ${unit}` });
+  const cm = h('input', { type: 'number', inputmode: 'decimal', min: 0, step: 'any', 'aria-label': `${label}, см` });
+  let last = 'n';
+  const round = (v) => Math.round(v * 10) / 10;
+  const sync = () => {
+    if (last === 'n') cm.value = +n.value > 0 ? round(L.toCm(+n.value, per10())) : '';
+    else n.value = +cm.value > 0 ? L.fromCm(+cm.value, per10()) : '';
+  };
+  n.addEventListener('input', () => { last = 'n'; sync(); onInput?.(); });
+  cm.addEventListener('input', () => { last = 'cm'; sync(); onInput?.(); });
+  sync();
+  return {
+    sync,
+    get value() { return +n.value; },
+    copy(from) { [n.value, cm.value, last] = from.raw(); },
+    raw: () => [n.value, cm.value, last],
+    el: h('div', { class: 'linked' }, h('span', {}, label),
+      h('label', {}, n, h('small', {}, unit)), h('i', {}, '='), h('label', {}, cm, h('small', {}, 'см'))),
+  };
+}
+
+function partDialog(existing) {
+  const p = project();
+  let stitch = existing ? mainStitch(existing) : L.DC;
+  let topTouched = false;
+  const g = () => p.gauge[stitch === L.SC ? 'sc' : 'dc'];
+  const name = h('input', { value: existing?.name ?? '', maxlength: 80, placeholder: 'Наприклад, спинка', autofocus: !existing });
+  const width = linked(existing ? 'Ширина сітки' : 'Ширина внизу', 'петель', existing?.w ?? 60, () => g().st, () => !topTouched && top.copy(width));
+  const top = linked('Ширина вгорі', 'петель', 60, () => g().st, () => { topTouched = true; });
+  const height = linked('Довжина', 'рядів', existing?.h ?? 40, () => g().rows);
+  const radio = (v, label) => h('label', { class: 'choice' },
+    h('input', { type: 'radio', name: 'stitch', checked: stitch === v, onchange: () => { stitch = v; [width, top, height].forEach((x) => x.sync()); } }),
+    icon(v === L.SC ? 'sc' : 'dc'), label);
+  const color = h('select', {}, p.colors.map((c, i) => h('option', { value: i }, c.name)));
+  color.value = existing ? 0 : Math.min(ui.color, p.colors.length - 1);
+  dialog(existing ? 'Назва й розмір' : 'Нова частина', h('div', {},
+    field('Назва', name),
+    h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Основна петля' }, radio(L.DC, 'З накидом'), radio(L.SC, 'Без накиду')),
+    width.el, !existing && top.el, height.el,
+    field(existing ? 'Колір нових клітинок' : 'Основний колір', color),
+    h('p', { class: 'note' }, existing
+      ? 'Петлі додаються й забираються справа, ряди зверху. Малюнок і прогрес решти клітинок збережуться.'
+      : 'Для рукава постав різну ширину внизу та вгорі. Пройму й горловину потім виріжеш клітинками «Немає петлі».')), {
+    submit: existing ? 'Зберегти' : 'Створити частину',
+    onSubmit: () => {
+      const n = name.value.trim(), w = width.value, t = top.value, len = height.value;
+      if (!n) return 'Напиши назву частини.';
+      const ok = (v, max) => Number.isInteger(v) && v >= 1 && v <= max;
+      if (!ok(w, L.MAX_W) || (!existing && !ok(t, L.MAX_W))) return `Ширина: ціле число від 1 до ${L.MAX_W} петель.`;
+      if (!ok(len, L.MAX_H)) return `Довжина: ціле число від 1 до ${L.MAX_H} рядів.`;
+      const code = L.cellCode(stitch, +color.value);
+      if (existing) {
+        const changed = w !== existing.w || len !== existing.h;
+        p.parts[p.parts.indexOf(existing)] = { ...(changed ? L.resizePart(existing, w, len, code) : existing), name: n };
+        if (changed) history.delete(existing.id);
+      } else {
+        const created = L.newPart({ name: n, bottomW: w, topW: t, h: len, code });
+        p.parts.push(created);
+        ui.stitch = stitch === L.SC ? 'sc' : 'dc';
+        ui.color = +color.value;
+        state.partId = created.id;
+        state.mode = 'plan';
+      }
+      save();
+      render();
+    },
+  });
+}
+function mainStitch(q) {
+  let dc = 0, sc = 0;
+  for (const code of q.cells) if (code) L.stitchOf(code) === L.SC ? sc++ : dc++;
+  return sc > dc ? L.SC : L.DC;
+}
+
+function colorDialog(index) {
+  const p = project(), c = p.colors[index];
+  const hex = h('input', { type: 'color', value: c?.hex ?? '#c4285a' });
+  const name = h('input', { value: c?.name ?? '', maxlength: 80, placeholder: 'Наприклад, бордо' });
+  const canRemove = c && p.colors.length > 1 && !L.colorUsed(p, index);
+  const d = dialog(c ? 'Змінити колір' : 'Новий колір', h('div', {},
+    field('Колір пряжі', hex), field('Назва', name),
+    c && h('p', { class: 'note' }, canRemove ? 'Цей колір поки ніде не використовується.' : 'Колір зміниться в усіх частинах, де він використовується.')), {
+    extra: canRemove && h('button', {
+      type: 'button', class: 'btn quiet left',
+      onclick: () => { L.removeColor(p, index); ui.color = 0; history.clear(); save(); d.close(); render(); },
+    }, 'Видалити'),
+    onSubmit: () => {
+      const next = { hex: hex.value, name: name.value.trim() || `Колір ${(c ? index : p.colors.length) + 1}` };
+      if (c) p.colors[index] = next;
+      else ui.color = p.colors.push(next) - 1;
+      save();
+      render();
+    },
+  });
+}
+
+// --- Резервная копия ---
+function exportFile() {
+  const blob = new Blob([JSON.stringify(L.serialize(state.projects))], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  h('a', { href: url, download: `petli-${new Date().toLocaleDateString('sv')}.crochet.json` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+function importFile() {
+  const input = h('input', { type: 'file', accept: '.json,application/json' });
+  input.addEventListener('change', async () => {
+    let incoming;
+    try {
+      incoming = L.deserialize(JSON.parse(await input.files[0].text()));
+    } catch (err) {
+      console.error(err);
+      toast('Файл не відкрився. Потрібен файл, завантажений із цього застосунку.');
+      return;
+    }
+    const run = () => {
+      for (const p of incoming) {
+        const i = state.projects.findIndex((q) => q.id === p.id);
+        if (i < 0) state.projects.push(p); else state.projects[i] = p;
+      }
+      if (incoming.length) state.projectId = incoming[0].id;
+      history.clear();
+      save();
+      render();
+      toast('Схеми завантажено.');
+    };
+    const same = incoming.filter((p) => state.projects.some((q) => q.id === p.id)).map((p) => `«${p.name}»`);
+    if (same.length) confirmDialog('Замінити проєкти?', `На цьому пристрої вже є ${same.join(', ')}. Версія з файлу замінить їх разом із прогресом.`, 'Замінити', run);
+    else run();
+  });
+  input.click();
+}
+
+// --- Главный экран ---
+function thumb(q, colors) {
+  const k = Math.max(1, Math.ceil(Math.max(q.w, q.h) / 120));
+  const c = h('canvas', { width: Math.ceil(q.w / k), height: Math.ceil(q.h / k), 'aria-hidden': 'true' });
+  const ctx = c.getContext('2d');
+  for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+    const i = (q.h - 1 - y * k) * q.w + x * k, code = q.cells[i];
+    if (!code) continue;
+    ctx.globalAlpha = q.done[i] ? 1 : 0.28;
+    ctx.fillStyle = colors[L.colorOf(code)].hex;
+    ctx.fillRect(x, y, 1, 1);
+  }
+  return h('div', { class: 'thumb' }, c);
+}
+const bar = (pct) => h('div', { class: 'bar' }, h('div', { style: `width:${pct}%` }));
+
+function renderHome() {
+  const p = project();
+  if (!p) {
+    $app.replaceChildren(h('main', { class: 'home welcome' },
+      h('h1', {}, 'Що в’яжемо?'),
+      h('p', {}, 'Одна клітинка на схемі дорівнює одній петлі. Намалюй план кожної частини, а потім зафарбовуй те, що вже зв’язано.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', onclick: () => createProject('Кардиган') }, 'Створити проєкт'),
+        h('button', { class: 'btn', onclick: importFile }, 'Відкрити з файлу'))));
+    return;
+  }
+  const stats = p.parts.map((q) => L.partStats(q, p.gauge));
+  const done = stats.reduce((a, s) => a + s.done, 0), total = stats.reduce((a, s) => a + s.total, 0);
+  const pct = L.percent(done, total);
+  const pick = h('select', { class: 'project-pick', 'aria-label': 'Проєкт', onchange: (e) => { state.projectId = e.target.value; ui.color = 0; save(); render(); } },
+    state.projects.map((q) => h('option', { value: q.id }, q.name)));
+  pick.value = p.id;
+  const g = p.gauge;
+
+  $app.replaceChildren(h('main', { class: 'home' },
+    h('header', { class: 'home-head' },
+      state.projects.length > 1 ? pick : h('h1', {}, p.name),
+      h('button', { class: 'icon-btn', 'aria-label': 'Меню проєкту', onclick: projectMenu }, icon('more'))),
+    total > 0 && h('section', { class: 'overall', 'aria-label': 'Загальний прогрес' },
+      h('strong', {}, `${pct}%`),
+      h('div', {}, bar(pct), h('span', {}, `Зв’язано ${num(done)} із ${plural(total, 'петлі', 'петель', 'петель')}`))),
+    h('button', { class: `gauge ${p.gaugeSet ? '' : 'todo'}`, onclick: () => gaugeDialog() },
+      h('b', {}, p.gaugeSet ? 'Щільність у 10 см' : 'Вкажи щільність свого зразка'),
+      h('span', {}, `З накидом: ${num(g.dc.st)} п. × ${num(g.dc.rows)} р.`),
+      h('span', {}, `Без накиду: ${num(g.sc.st)} п. × ${num(g.sc.rows)} р.`),
+      !p.gaugeSet && h('span', {}, 'Зараз стоять приблизні числа, тому сантиметри можуть не збігтися.')),
+    h('div', { class: 'section-head' }, h('h2', {}, 'Частини'),
+      p.parts.length > 0 && h('button', { class: 'btn primary', onclick: () => partDialog() }, icon('plus'), 'Нова частина')),
+    p.parts.length
+      ? h('div', { class: 'parts' }, p.parts.map((q, i) => partCard(q, stats[i], p)))
+      : h('div', { class: 'empty' },
+        h('p', {}, 'Додай першу частину: спинку, пілочку або рукав.'),
+        h('button', { class: 'btn primary', onclick: () => partDialog() }, icon('plus'), 'Нова частина'))));
+}
+
+function partCard(q, s, p) {
+  const pct = L.percent(s.done, s.total);
+  return h('article', { class: 'part' },
+    h('button', { class: 'part-open', onclick: () => openPart(q.id, s.done ? 'progress' : 'plan') },
+      thumb(q, p.colors),
+      h('span', { class: 'part-text' },
+        h('b', {}, q.name),
+        h('span', {}, `${sts(s.maxStitches)} × ${rows(s.rows)}`),
+        h('span', {}, `${num(s.widthCm)} × ${num(s.lengthCm)} см`),
+        bar(pct), h('span', {}, `${pct}%`))),
+    h('button', { class: 'icon-btn', 'aria-label': `Меню: ${q.name}`, onclick: () => partMenu(q) }, icon('more')));
+}
+
+function createProject(suggest) {
+  nameDialog('Новий проєкт', suggest, 'Створити', (name) => {
+    const p = L.newProject(name);
+    state.projects.push(p);
+    state.projectId = p.id;
+    ui.color = 0;
+    save();
+    render();
+    navigator.storage?.persist?.().catch(() => {});
+  });
+}
+
+function projectMenu() {
+  const p = project();
+  menu(p.name, [
+    ['Перейменувати', () => nameDialog('Назва проєкту', p.name, 'Зберегти', (n) => { p.name = n; save(); render(); })],
+    ['Новий проєкт', () => createProject('')],
+    ['Завантажити копію всіх схем', exportFile],
+    ['Відкрити з файлу', importFile],
+    ['Видалити проєкт', () => confirmDialog(`Видалити «${p.name}»?`, 'Проєкт, усі його частини та прогрес буде видалено. Повернути їх можна буде лише із завантаженої копії.', 'Видалити проєкт', () => {
+      state.projects = state.projects.filter((q) => q !== p);
+      state.projectId = state.projects[0]?.id ?? null;
+      save();
+      render();
+    }), 'red'],
+  ]);
+}
+
+function partMenu(q) {
+  const p = project();
+  const copy = (mirror) => nameDialog(mirror ? 'Дзеркальна копія' : 'Копія частини', `${q.name} 2`, 'Створити копію', (n) => {
+    p.parts.splice(p.parts.indexOf(q) + 1, 0, L.copyPart(q, n, mirror));
+    state.partId = null;
+    save();
+    render();
+  });
+  menu(q.name, [
+    ['Назва й розмір', () => partDialog(q)],
+    ['Зробити копію', () => copy(false)],
+    ['Зробити дзеркальну копію', () => copy(true)],
+    ['Скинути прогрес', () => confirmDialog('Скинути прогрес?', `Усі зафарбовані клітинки частини «${q.name}» стануть незв’язаними. План залишиться.`, 'Скинути', () => {
+      q.done.fill(0);
+      history.delete(q.id);
+      save();
+      render();
+    })],
+    ['Видалити частину', () => confirmDialog(`Видалити «${q.name}»?`, 'План і прогрес цієї частини буде видалено без можливості повернути.', 'Видалити частину', () => {
+      p.parts = p.parts.filter((x) => x !== q);
+      history.delete(q.id);
+      state.partId = null;
+      save();
+      render();
+    }), 'red'],
+  ]);
+}
+
+// --- Экран части ---
+function openPart(id, mode) {
+  state.partId = id;
+  state.mode = mode;
+  render();
+}
+
+function valueFor(i, on) {
+  const q = part(), cell = q.cells[i], done = q.done[i];
+  if (state.mode === 'progress') return [cell, cell && on ? 1 : 0];
+  if (ui.stitch === 'empty') return [0, 0];
+  if (ui.stitch === 'color') return cell ? [L.cellCode(L.stitchOf(cell), ui.color), done] : [0, 0];
+  return [L.cellCode(ui.stitch === 'sc' ? L.SC : L.DC, ui.color), done];
+}
+
+const hist = () => {
+  const id = state.partId;
+  if (!history.has(id)) history.set(id, { undo: [], redo: [] });
+  return history.get(id);
+};
+function commit(changes) {
+  const hs = hist();
+  hs.undo.push(changes);
+  if (hs.undo.length > 100) hs.undo.shift();
+  hs.redo = [];
+  afterEdit();
+}
+function step(from, to) {
+  const hs = hist(), changes = hs[from].pop(), q = part();
+  if (!changes) return;
+  const back = new Map();
+  for (const [i, [cell, done]] of changes) {
+    back.set(i, [q.cells[i], q.done[i]]);
+    q.cells[i] = cell;
+    q.done[i] = done;
+  }
+  hs[to].push(back);
+  afterEdit();
+}
+function afterEdit() {
+  saveSoon();
+  updateEditor();
+  grid.draw();
+}
+function finishRow() {
+  const q = part(), r = editor.stats.currentRow, changes = new Map();
+  if (r < 0) return;
+  for (let i = r * q.w; i < (r + 1) * q.w; i++) {
+    if (q.cells[i] && !q.done[i]) { changes.set(i, [q.cells[i], 0]); q.done[i] = 1; }
+  }
+  commit(changes);
+  if (editor.stats.currentRow < 0) toast(`«${q.name}» зв’язано повністю!`);
+}
+
+const editor = {};
+function renderEditor() {
+  const q = part(), p = project(), progress = state.mode === 'progress';
+  ui.color = Math.min(ui.color, p.colors.length - 1);
+  if (progress && ui.tool === 'area') ui.tool = 'cell';
+  const set = (key, value) => () => { ui[key] = value; if (key === 'color' && ui.stitch === 'empty') ui.stitch = 'color'; renderEditor.tools(); };
+  const toggle = (key, value, label) => h('button', { class: 'tool', 'aria-pressed': String(ui[key] === value), onclick: set(key, value) },
+    icon(value), h('span', {}, label));
+  const mode = (m, label) => h('button', { 'aria-pressed': String(state.mode === m), onclick: () => { state.mode = m; render(true); } }, label);
+
+  editor.info = h('p', { class: 'info' });
+  editor.undo = h('button', { class: 'icon-btn', 'aria-label': 'Скасувати дію', onclick: () => step('undo', 'redo') }, icon('undo'));
+  editor.redo = h('button', { class: 'icon-btn', 'aria-label': 'Повторити дію', onclick: () => step('redo', 'undo') }, icon('redo'));
+  editor.finish = h('button', { class: 'btn primary finish', onclick: finishRow });
+  editor.barHost = h('div', { class: 'head-bar' });
+  const tools = h('div', { class: 'tools' });
+  const host = h('div', { class: 'grid', tabindex: 0, 'aria-label': 'Схема' });
+
+  renderEditor.tools = () => {
+    tools.replaceChildren(...[
+      !progress && h('div', { class: 'group', role: 'group', 'aria-label': 'Петля' },
+        toggle('stitch', 'dc', 'З накидом'), toggle('stitch', 'sc', 'Без накиду'), toggle('stitch', 'color', 'Лише колір'), toggle('stitch', 'empty', 'Немає петлі')),
+      !progress && h('div', { class: 'group colors', role: 'group', 'aria-label': 'Колір' },
+        p.colors.map((c, i) => h('button', {
+          class: 'swatch', style: `--c:${c.hex}`, title: c.name, 'aria-label': c.name,
+          'aria-pressed': String(ui.color === i && ui.stitch !== 'empty'), onclick: set('color', i),
+        })),
+        p.colors.length < L.MAX_COLORS && h('button', { class: 'swatch add', 'aria-label': 'Додати колір', onclick: () => colorDialog() }, icon('plus')),
+        h('button', { class: 'link', onclick: () => colorDialog(ui.color) }, 'Змінити колір')),
+      h('div', { class: 'group', role: 'group', 'aria-label': 'Чим зафарбовувати' },
+        toggle('tool', 'cell', 'Клітинка'), toggle('tool', 'row', 'Ряд'), !progress && toggle('tool', 'area', 'Область'), toggle('tool', 'hand', 'Рухати')),
+      progress && editor.finish,
+    ].filter(Boolean));
+  };
+  renderEditor.tools();
+
+  $app.replaceChildren(h('main', { class: 'editor' },
+    h('header', {},
+      h('button', { class: 'icon-btn', 'aria-label': 'До списку частин', onclick: () => { state.partId = null; render(); } }, icon('back')),
+      h('h1', {}, q.name),
+      h('div', { class: 'modes', role: 'group', 'aria-label': 'Режим' }, mode('plan', 'План'), mode('progress', 'Прогрес')),
+      h('button', { class: 'icon-btn', 'aria-label': 'Меню частини', onclick: () => partMenu(part()) }, icon('more')),
+      editor.barHost),
+    h('div', { class: 'sub' }, editor.info,
+      h('div', { class: 'sub-btns' }, editor.undo, editor.redo,
+        h('button', { class: 'icon-btn', 'aria-label': 'Дрібніше', onclick: () => grid.zoom(grid.size / 1.3) }, icon('minus')),
+        h('button', { class: 'icon-btn', 'aria-label': 'Більше', onclick: () => grid.zoom(grid.size * 1.3) }, icon('plus')),
+        h('button', { class: 'icon-btn', 'aria-label': 'Показати повністю', onclick: () => grid.fit() }, icon('fit')))),
+    host, tools));
+
+  grid = new Grid(host, {
+    getPart: part,
+    getColors: () => project().colors,
+    getGauge: () => project().gauge,
+    getMode: () => state.mode,
+    getTool: () => ui.tool,
+    getCurrentRow: () => editor.stats.currentRow,
+    valueFor,
+    onChange: commit,
+  });
+  updateEditor();
+}
+
+function updateEditor() {
+  const q = part(), g = project().gauge, s = (editor.stats = L.partStats(q, g)), hs = hist();
+  const pct = L.percent(s.done, s.total);
+  editor.undo.disabled = !hs.undo.length;
+  editor.redo.disabled = !hs.redo.length;
+  editor.barHost.replaceChildren(bar(pct));
+  grid?.canvas.setAttribute('aria-label', `${q.name}: ${rows(s.rows)}, зв’язано ${pct}%`);
+  if (state.mode === 'plan') {
+    editor.info.textContent = `${sts(s.maxStitches)} × ${rows(s.rows)}, ${num(s.widthCm)} × ${num(s.lengthCm)} см`;
+    return;
+  }
+  const r = s.currentRow;
+  if (r < 0) {
+    editor.info.textContent = s.total ? `Готово: ${num(s.lengthCm)} см, ${rows(s.rows)}` : 'У плані поки немає петель';
+  } else {
+    const row = L.rowInfo(q, r, g);
+    editor.info.textContent = `${pct}%, зв’язано ${num(s.doneCm)} із ${num(s.lengthCm)} см. Ряд ${r + 1}: ${row.done} із ${row.total} п.`;
+  }
+  editor.finish.disabled = r < 0;
+  editor.finish.replaceChildren(icon('check'), r < 0 ? 'Усе зв’язано' : `Ряд ${r + 1} готовий`);
+}
+
+function render(keepView) {
+  const view = keepView && grid ? [grid.size, grid.host.scrollLeft, grid.host.scrollTop] : null;
+  grid?.destroy();
+  grid = null;
+  if (!part()) { state.partId = null; renderHome(); return; }
+  renderEditor();
+  if (view) {
+    grid.size = view[0];
+    grid.layout();
+    [, grid.host.scrollLeft, grid.host.scrollTop] = view;
+  } else if (state.mode === 'progress' && editor.stats.currentRow >= 0) {
+    grid.fit();
+    grid.goToRow(editor.stats.currentRow);
+  } else grid.fit();
+}
+
+addEventListener('keydown', (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'z' || !grid || document.querySelector('dialog')) return;
+  e.preventDefault();
+  if (e.shiftKey) step('redo', 'undo'); else step('undo', 'redo');
+});
+
+try {
+  load();
+  render();
+} catch (err) {
+  console.error(err);
+  // Не затираем нечитаемые данные: откладываем их под отдельным ключом.
+  localStorage.setItem(`${KEY}-damaged-${Date.now()}`, localStorage.getItem(KEY));
+  localStorage.removeItem(KEY);
+  render();
+  toast('Збережені схеми не прочиталися. Їх не видалено; відкрий останню завантажену копію.');
+}
