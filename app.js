@@ -394,9 +394,13 @@ function rowsDialog() {
   const valid = (v) => Number.isInteger(v) && v >= 1 && v <= q.h;
   const inRow = () => (valid(+from.value) ? L.rowInfo(q, +from.value - 1, project().gauge).total : 0);
   const update = () => {
-    total.textContent = `Разом: ${num(seg.total)} із ${num(inRow())} п. у ряду ${from.value || '?'}`;
-    total.classList.toggle('bad', seg.total !== inRow());
+    const diff = seg.total - inRow();
+    total.textContent = `Разом: ${sts(seg.total)}, ${num(seg.cm)} см`
+      + (diff ? `. ${diff > 0 ? 'Додасться' : 'Забереться'} ${num(Math.abs(diff))} п.` : '');
+    sideField.hidden = !diff;
   };
+  const side = h('select', {}, [['end', q.turned ? 'Зверху' : 'Справа'], ['start', q.turned ? 'Знизу' : 'Зліва']].map(([v, t]) => h('option', { value: v }, t)));
+  const sideField = field('З якого краю змінити кількість петель', side);
   const seg = segmentEditor([], update);
   const loadRow = () => {
     const now = inRow() ? L.rowSegments(q, +from.value - 1) : [];
@@ -408,21 +412,19 @@ function rowsDialog() {
   dialog('Склад ряду', h('div', {},
     h('div', { class: 'pair' }, field('Від ряду', from), field('До ряду', to)),
     h('fieldset', {}, h('legend', {}, `Стовпчики ${q.turned ? 'знизу вгору' : 'зліва направо'}`), seg.el),
-    total,
-    h('p', { class: 'note' }, 'Якщо інші ряди ширші або вужчі, у них зміниться найбільша ділянка. Вирізи й прогрес збережуться.')), {
+    total, sideField,
+    h('p', { class: 'note' }, 'Петель може бути скільки завгодно, полотно розшириться саме. Якщо вибрати кілька рядів, у кожному додасться або забереться однакова кількість петель. Вирізи й прогрес збережуться.')), {
     submit: 'Застосувати',
     onSubmit: () => {
       const a = +from.value, b = +to.value;
       if (!valid(a) || !valid(b) || a > b) return `Ряди: від 1 до ${q.h}, перший не більший за останній.`;
-      if (!inRow()) return `У ряду ${a} немає петель.`;
       if (!seg.valid) return 'Кількість петель: ціле число від 1.';
-      if (seg.total !== inRow()) return `У ряду ${a} зараз ${sts(inRow())}, а в складі ${num(seg.total)}. Числа мають збігатися.`;
-      const changes = new Map();
-      for (const [i, code] of L.composeRows(q, a - 1, b - 1, seg.value)) {
-        changes.set(i, [q.cells[i], q.done[i]]);
-        q.cells[i] = code;
-      }
-      if (changes.size) commit(changes);
+      const next = L.composeRows(q, a - 1, b - 1, seg.value, side.value);
+      if (!next) return `Полотно завелике: у ряду може бути до ${L.MAX_W} петель.`;
+      const before = canvasOf(q);
+      Object.assign(q, next);
+      commit(before);
+      grid.layout();
     },
   });
 }
@@ -641,6 +643,8 @@ const hist = () => {
   if (!history.has(id)) history.set(id, { undo: [], redo: [] });
   return history.get(id);
 };
+const canvasOf = ({ w, h: height, cells, done }) => ({ w, h: height, cells, done });
+// changes: Map(клетка -> [код, связана]) или вся сетка { w, h, cells, done } до изменения.
 function commit(changes) {
   const hs = hist();
   hs.undo.push(changes);
@@ -651,6 +655,13 @@ function commit(changes) {
 function step(from, to) {
   const hs = hist(), changes = hs[from].pop(), q = part();
   if (!changes) return;
+  if (!(changes instanceof Map)) { // менялся размер сетки: возвращаем её целиком
+    hs[to].push(canvasOf(q));
+    Object.assign(q, changes);
+    afterEdit();
+    grid.layout();
+    return;
+  }
   const back = new Map();
   for (const [i, [cell, done]] of changes) {
     back.set(i, [q.cells[i], q.done[i]]);

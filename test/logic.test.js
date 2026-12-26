@@ -94,9 +94,42 @@ test('при сужении планка сохраняет число пете�
 test('состав ряда меняет только выбранные ряды и не заполняет вырез', () => {
   const p = L.newPart({ name: 'A', bottomW: 6, h: 3, code: dc });
   p.cells[6 + 2] = 0;
-  const ch = L.composeRows(p, 1, 1, [{ n: 3, code: sc }, { n: 2, code: dc }]);
-  assert.deepEqual([...ch.keys()], [6, 7, 9]);
-  assert.ok([...ch.values()].every((c) => c === sc));
+  const q = L.composeRows(p, 1, 1, [{ n: 3, code: sc }, { n: 2, code: dc }]);
+  assert.equal(q.w, 6);
+  assert.deepEqual([...q.cells.slice(6, 12)], [sc, sc, 0, sc, dc, dc]);
+  assert.deepEqual([...q.cells.slice(0, 6)], [...p.cells.slice(0, 6)]);
+});
+
+test('в ряд можно добавить петли с любого края, прогресс не сдвигается', () => {
+  const p = L.newPart({ name: 'A', bottomW: 110, h: 3, segments: [{ n: 12, code: sc }, { n: 98, code: dc }] });
+  p.done[0] = 1;
+  const more = [{ n: 17, code: sc }, { n: 98, code: dc }];
+  const end = { ...p, ...L.composeRows(p, 0, 2, more, 'end') };
+  assert.equal(end.w, 115);
+  for (let r = 0; r < 3; r++) assert.deepEqual(L.rowSegments(end, r), more);
+  assert.equal(end.done[0], 1);
+  const start = { ...p, ...L.composeRows(p, 0, 0, more, 'start') };
+  assert.equal(start.w, 115);
+  assert.equal(start.done.indexOf(1), 5);
+  assert.deepEqual(L.rowSegments(start, 0), more);
+  assert.deepEqual([...start.cells.slice(115, 121)], [0, 0, 0, 0, 0, sc]);
+});
+
+test('петли можно убрать, форма остальных рядов сохраняется', () => {
+  const p = L.newPart({ name: 'A', bottomW: 10, h: 3, stages: [{ h: 3, w: 14, side: 'right' }], code: dc });
+  p.done.fill(1);
+  const q = { ...p, ...L.composeRows(p, 0, 2, [{ n: 8, code: dc }]) };
+  assert.deepEqual([0, 1, 2].map((r) => L.rowInfo(q, r, gauge).total), [8, 10, 12]);
+  assert.equal(q.done.reduce((a, b) => a + b), 30);
+});
+
+test('слишком широкий ряд отклоняется, пустой заполняется', () => {
+  const p = L.newPart({ name: 'A', bottomW: 5, h: 2, code: dc });
+  assert.equal(L.composeRows(p, 0, 1, [{ n: L.MAX_W + 1, code: dc }]), null);
+  p.cells.fill(0, 0, 5);
+  const q = { ...p, ...L.composeRows(p, 0, 0, [{ n: 7, code: sc }]) };
+  assert.equal(L.rowInfo(q, 0, gauge).total, 7);
+  assert.equal(L.rowInfo(q, 1, gauge).total, 5);
 });
 
 test('спинка расширяется, идёт ровно и сужается', () => {

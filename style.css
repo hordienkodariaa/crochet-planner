@@ -129,5 +129,5 @@ legend { display: flex; align-items: center; gap: 6px; padding: 0 0 6px; }
 .segment [hidden] { display: none; }
 .stage-head { align-items: center; justify-content: space-between; min-height: 44px; }
 .total { font-weight: 700; font-variant-numeric: tabular-nums; }
-.total.bad { color: #a81f3f; }
+.field[hidden] { display: none; }
 @media (max-width: 640px) { .compose { width: 100%; } }

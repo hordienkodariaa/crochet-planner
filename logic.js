@@ -61,17 +61,55 @@ export function rowSegments(part, r) {
   return out;
 }
 
-// Новые клетки рядов from..to: Map(индекс -> код). Форма детали не меняется.
-export function composeRows(part, from, to, segments) {
-  const out = new Map();
-  for (let r = from; r <= to; r++) {
+// Задаёт состав рядов from..to. Число петель может измениться: ряд from получает ровно
+// столько, сколько в составе, остальные — на столько же больше или меньше, так форма
+// сохраняется. side: 'end' | 'start' — с какого края добавить или убрать петли.
+// Сетка расширяется, если нужно. Возвращает { w, h, cells, done } или null, если слишком широко.
+export function composeRows(part, from, to, segments, side = 'end') {
+  const filled = (r) => {
     const idx = [];
-    for (let i = r * part.w; i < (r + 1) * part.w; i++) if (part.cells[i]) idx.push(i);
-    fitSegments(segments, idx.length).forEach((code, k) => {
-      if (part.cells[idx[k]] !== code) out.set(idx[k], code);
+    for (let c = 0; c < part.w; c++) if (part.cells[r * part.w + c]) idx.push(c);
+    return idx;
+  };
+  const total = segments.reduce((a, s) => a + s.n, 0);
+  const base = filled(from).length;
+  const plan = [];
+  let min = 0, max = part.w - 1;
+  for (let r = from; r <= to; r++) {
+    let cols = filled(r);
+    if (!cols.length && base) continue; // пустые ряды не трогаем, если правим не их
+    const n = Math.max(1, cols.length + total - base);
+    const extra = n - cols.length;
+    if (extra <= 0) cols = side === 'end' ? cols.slice(0, n) : cols.slice(-n);
+    else if (side === 'end' || !cols.length) {
+      const next = cols.length ? cols.at(-1) + 1 : 0;
+      cols = [...cols, ...Array.from({ length: extra }, (_, i) => next + i)];
+    } else {
+      const first = cols[0];
+      cols = [...Array.from({ length: extra }, (_, i) => first - extra + i), ...cols];
+    }
+    min = Math.min(min, cols[0]);
+    max = Math.max(max, cols.at(-1));
+    plan.push([r, cols]);
+  }
+  const w = max - min + 1;
+  if (w > MAX_W) return null;
+  const cells = new Uint16Array(w * part.h), done = new Uint8Array(w * part.h);
+  for (let r = 0; r < part.h; r++) {
+    cells.set(part.cells.subarray(r * part.w, (r + 1) * part.w), r * w - min);
+    done.set(part.done.subarray(r * part.w, (r + 1) * part.w), r * w - min);
+  }
+  for (const [r, cols] of plan) {
+    const codes = fitSegments(segments, cols.length);
+    const old = done.slice(r * w, (r + 1) * w);
+    cells.fill(0, r * w, (r + 1) * w);
+    done.fill(0, r * w, (r + 1) * w);
+    cols.forEach((c, k) => {
+      cells[r * w + c - min] = codes[k];
+      done[r * w + c - min] = old[c - min];
     });
   }
-  return out;
+  return { w, h: part.h, cells, done };
 }
 
 // Форма детали снизу вверх. stages: [{ h: рядов, w: ширина в конце, side }], ширина внутри
